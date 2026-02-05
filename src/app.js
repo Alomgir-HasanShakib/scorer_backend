@@ -31,6 +31,9 @@ app.use("/api/players", playerRoutes);
 app.use("/api/matches", matchRoutes);
 app.use("/api/scoring", scoringRoutes);
 app.use("/api/innings", inningsRoutes);
+app.get("/health", (req, res) => {
+  res.send("OK");
+});
 
 app.use("/api/overlay", overlayRoutes);
 

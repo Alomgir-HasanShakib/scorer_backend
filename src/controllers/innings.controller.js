@@ -214,3 +214,74 @@ export const getRemainingBatsmen = async (req, res) => {
     });
   }
 };
+
+export const swapBatsmen = async (req, res) => {
+  try {
+    const { inningsId } = req.body;
+
+    const innings = await Innings.findById(inningsId);
+    if (!innings) return res.status(404).json({ message: "Innings not found" });
+
+    if (!innings.striker || !innings.nonStriker)
+      return res.status(400).json({ message: "Both batsmen required" });
+
+    // 🔁 SWAP
+    [innings.striker, innings.nonStriker] = [
+      innings.nonStriker,
+      innings.striker,
+    ];
+
+    await innings.save();
+
+    // 🔔 live update everywhere
+    await emitScoreUpdate(innings.matchId, innings._id);
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.error("Swap batsmen error:", err);
+    return res.status(500).json({ message: "Failed to swap batsmen" });
+  }
+};
+
+export const forceChangeBowler = async (req, res) => {
+  try {
+    const { inningsId, bowlerId } = req.body;
+
+    const innings = await Innings.findById(inningsId);
+    if (!innings) return res.status(404).json({ message: "Innings not found" });
+
+    innings.currentBowler = bowlerId;
+
+    await innings.save();
+    await emitScoreUpdate(innings.matchId, innings._id);
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.error("Force bowler change error:", err);
+    return res.status(500).json({ message: "Failed to change bowler" });
+  }
+};
+
+export const forceChangeBatsman = async (req, res) => {
+  try {
+    const { inningsId, batsmanId, position } = req.body;
+    // position = "striker" | "nonStriker"
+
+    const innings = await Innings.findById(inningsId);
+    if (!innings) return res.status(404).json({ message: "Innings not found" });
+
+    if (position === "striker") {
+      innings.striker = batsmanId;
+    } else {
+      innings.nonStriker = batsmanId;
+    }
+
+    await innings.save();
+    await emitScoreUpdate(innings.matchId, innings._id);
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.error("Force batsman change error:", err);
+    return res.status(500).json({ message: "Failed to change batsman" });
+  }
+};

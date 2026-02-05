@@ -6,6 +6,9 @@ import {
   selectNewBatsman,
   getAvailableBowlers,
   getRemainingBatsmen,
+  swapBatsmen,
+  forceChangeBatsman,
+  forceChangeBowler,
 } from "../controllers/innings.controller.js";
 import authMiddleware from "../middleware/auth.middleware.js";
 
@@ -28,5 +31,11 @@ router.post("/change-bowler", authMiddleware, changeBowler);
  * SELECT NEW BATSMAN (after wicket)
  */
 router.post("/new-batsman", authMiddleware, selectNewBatsman);
+router.post("/swap-batsmen",authMiddleware, swapBatsmen);
+router.post("/change-bowler-force", authMiddleware,forceChangeBowler);
+
+router.post("/change-batsman-force",authMiddleware, forceChangeBatsman);
+
+
 
 export default router;

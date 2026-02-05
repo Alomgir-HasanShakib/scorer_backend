@@ -1,4 +1,5 @@
 import { Server } from "socket.io";
+import mongoose from "mongoose";
 import Innings from "./models/Innings.model.js";
 import { emitScoreUpdate } from "./utils/emitScoreUpdate.js";
 
@@ -17,29 +18,44 @@ export const initSocket = (httpServer) => {
 
     /* ================= JOIN MATCH ================= */
     socket.on("join:match", async (matchId) => {
-      if (!matchId) return;
+      try {
+        if (!mongoose.Types.ObjectId.isValid(matchId)) {
+          console.log("Invalid matchId:", matchId);
+          return;
+        }
 
-      socket.join(matchId);
-      console.log(`Socket ${socket.id} joined match ${matchId}`);
+        socket.join(matchId);
+        console.log(`Socket ${socket.id} joined match ${matchId}`);
 
-      const innings = await Innings.findOne({
-        matchId,
-        status: "live",
-      }).sort({ inningsNo: -1 });
+        const innings = await Innings.findOne({
+          matchId,
+          status: "live",
+        }).sort({ inningsNo: -1 });
 
-      if (!innings) return;
+        if (!innings) return;
 
-      // ✅ single source of truth
-      await emitScoreUpdate(matchId, innings._id);
+        // ✅ single source of truth (scoreboard)
+        await emitScoreUpdate(matchId, innings._id);
+      } catch (err) {
+        console.error("join:match error", err);
+      }
     });
 
-    /* ===== OVERLAY CONTROL ===== */
-    socket.on("overlay:control", ({ matchId, overlay }) => {
-      if (!matchId) return;
+    /* ================= SHOW OVERLAY ================= */
+    socket.on("overlay:show", ({ matchId, type, payload }) => {
+      if (!mongoose.Types.ObjectId.isValid(matchId)) return;
 
-      io.to(matchId).emit("overlay:update", {
-        activeOverlay: overlay || null,
+      io.to(matchId).emit("overlay:show", {
+        type, // e.g. NEW_BATSMAN, PLAYING_XI
+        payload, // optional data
       });
+    });
+
+    /* ================= HIDE OVERLAY ================= */
+    socket.on("overlay:hide", ({ matchId }) => {
+      if (!mongoose.Types.ObjectId.isValid(matchId)) return;
+
+      io.to(matchId).emit("overlay:hide");
     });
 
     socket.on("disconnect", () => {

@@ -1,15 +1,12 @@
-import mongoose from "mongoose";
 import Innings from "../models/Innings.model.js";
 import Ball from "../models/Ball.model.js";
 import PlayerMatchStats from "../models/PlayerMatchStats.model.js";
 import Match from "../models/Match.model.js";
-import { getIO } from "../socket.js";
-import { nextBall } from "../utils/over.util.js";
 import { emitScoreUpdate } from "../utils/emitScoreUpdate.js";
 
-/**
- * ADD BALL
- */
+/* ======================================================
+   ADD BALL – ICC CORRECT (FINAL, SAFE)
+====================================================== */
 export const addBall = async (req, res) => {
   try {
     const {
@@ -18,45 +15,40 @@ export const addBall = async (req, res) => {
       delivery = {},
       runs = {},
       wicket = null,
+      byeType = null,
     } = req.body;
 
     const innings = await Innings.findById(inningsId);
-    if (!innings) {
-      return res.status(404).json({ message: "Innings not found" });
-    }
+    if (!innings) return res.status(404).json({ message: "Innings not found" });
 
-    if (!innings.currentBowler) {
+    if (!innings.currentBowler)
       return res.status(400).json({ message: "Select bowler first" });
-    }
 
-    if (!innings.striker || !innings.nonStriker) {
+    if (!innings.striker || !innings.nonStriker)
       return res.status(400).json({ message: "Select batsmen first" });
-    }
 
-    /* ===============================
-       DELIVERY TYPE
-    =============================== */
+    /* ================= DELIVERY ================= */
     const extraType = delivery.extraType || null;
 
-    // legal ball only counts for over
     const isLegalBall =
       extraType === null || extraType === "bye" || extraType === "leg-bye";
 
-    /* ===============================
-       RUNS (SAFE)
-    =============================== */
-    const batRuns = Number(runs.bat || 0);
-    const runningRuns = Number(runs.running || 0);
-    const extraRuns = Number(runs.extra || 0);
+    /* ================= RUNS (🔥 HARD SANITIZED) ================= */
+    const batRunsRaw = Number(runs.bat);
+    const runningRunsRaw = Number(runs.running);
+    const extraRunsRaw = Number(runs.extra);
+
+    const batRuns = Number.isFinite(batRunsRaw) ? batRunsRaw : 0;
+    const runningRuns = Number.isFinite(runningRunsRaw) ? runningRunsRaw : 0;
+    const extraRuns = Number.isFinite(extraRunsRaw) ? extraRunsRaw : 0;
 
     const totalRuns = batRuns + runningRuns + extraRuns;
-    if (totalRuns < 0) {
-      return res.status(400).json({ message: "Invalid runs" });
+
+    if (!Number.isFinite(totalRuns) || totalRuns < 0) {
+      return res.status(400).json({ message: "Invalid runs payload" });
     }
 
-    /* ===============================
-       BALL / OVER CALC
-    =============================== */
+    /* ================= BALL / OVER ================= */
     let over = innings.oversPlayed;
     let ball = innings.balls;
 
@@ -68,29 +60,21 @@ export const addBall = async (req, res) => {
       }
     }
 
-    /* ===============================
-       RESOLVE OUT PLAYER
-    =============================== */
+    /* ================= WICKET RESOLUTION ================= */
     let outPlayerId = null;
 
     if (wicket?.type) {
       if (wicket.type === "run-out") {
-        if (wicket.outRole === "striker") {
-          outPlayerId = innings.striker;
-        } else if (wicket.outRole === "nonStriker") {
-          outPlayerId = innings.nonStriker;
-        } else {
-          return res.status(400).json({ message: "Invalid run-out role" });
-        }
+        outPlayerId =
+          wicket.outRole === "nonStriker"
+            ? innings.nonStriker
+            : innings.striker;
       } else {
-        // all other wickets → striker
         outPlayerId = innings.striker;
       }
     }
 
-    /* ===============================
-       SAVE BALL
-    =============================== */
+    /* ================= SAVE BALL ================= */
     await Ball.create({
       matchId,
       inningsId,
@@ -99,6 +83,7 @@ export const addBall = async (req, res) => {
       delivery: {
         isLegal: isLegalBall,
         extraType,
+        byeType,
       },
       runs: {
         bat: batRuns,
@@ -118,37 +103,31 @@ export const addBall = async (req, res) => {
       bowler: innings.currentBowler,
     });
 
-    /* ===============================
-       UPDATE INNINGS SCORE
-    =============================== */
+    /* ================= UPDATE SCORE ================= */
     innings.score += totalRuns;
-
-    if (wicket?.type) {
-      innings.wickets += 1;
-    }
+    if (wicket?.type) innings.wickets += 1;
 
     innings.oversPlayed = over;
     innings.balls = ball;
 
-    /* ===============================
-       BATSMAN STATS
-    =============================== */
-    if (isLegalBall) {
+    /* ================= BATSMAN STATS ================= */
+    if (batRuns > 0) {
       await PlayerMatchStats.updateOne(
         { matchId, playerId: innings.striker },
-        {
-          $inc: {
-            "batting.runs": batRuns,
-            "batting.ballsFaced": 1,
-          },
-        },
+        { $inc: { "batting.runs": batRuns } },
         { upsert: true }
       );
     }
 
-    /* ===============================
-       BOWLER STATS
-    =============================== */
+    if (isLegalBall) {
+      await PlayerMatchStats.updateOne(
+        { matchId, playerId: innings.striker },
+        { $inc: { "batting.ballsFaced": 1 } },
+        { upsert: true }
+      );
+    }
+
+    /* ================= BOWLER STATS ================= */
     await PlayerMatchStats.updateOne(
       { matchId, playerId: innings.currentBowler },
       {
@@ -161,21 +140,16 @@ export const addBall = async (req, res) => {
       { upsert: true }
     );
 
-    /* ===============================
-       STRIKE ROTATION
-    =============================== */
+    /* ================= STRIKE ROTATION (ICC RULE) ================= */
     const rotationRuns = batRuns + runningRuns;
-    if (isLegalBall && rotationRuns % 2 === 1) {
+    if (rotationRuns % 2 === 1) {
       [innings.striker, innings.nonStriker] = [
         innings.nonStriker,
         innings.striker,
       ];
     }
 
-    /* ===============================
-       WICKET FINAL HANDLING
-       + dismissedByBowler
-    =============================== */
+    /* ================= WICKET FINAL ================= */
     if (wicket?.type && outPlayerId) {
       await PlayerMatchStats.updateOne(
         { matchId, playerId: outPlayerId },
@@ -189,42 +163,35 @@ export const addBall = async (req, res) => {
         }
       );
 
-      if (outPlayerId.toString() === innings.striker.toString()) {
+      if (outPlayerId.toString() === innings.striker?.toString()) {
         innings.striker = null;
-      } else if (outPlayerId.toString() === innings.nonStriker.toString()) {
+      } else {
         innings.nonStriker = null;
       }
     }
 
-    /* ===============================
-       THIS OVER (BROADCAST LABEL)
-    =============================== */
+    /* ================= THIS OVER ================= */
     const getBallLabel = () => {
       if (wicket?.type) return "W";
-
-      if (extraType === "wide") {
+      if (extraType === "wide")
         return runningRuns > 0 ? `Wd+${runningRuns}` : "Wd";
-      }
-
       if (extraType === "no-ball") {
         if (batRuns > 0) return `Nb+${batRuns}`;
-        if (runningRuns > 0) return `Nb+${runningRuns}`;
+        if (runningRuns > 0) {
+          if (byeType === "bye") return `Nb+B${runningRuns}`;
+          if (byeType === "leg-bye") return `Nb+Lb${runningRuns}`;
+          return `Nb+${runningRuns}`;
+        }
         return "Nb";
       }
-
-      if (extraType === "bye") {
+      if (extraType === "bye")
         return runningRuns > 0 ? `B+${runningRuns}` : "B";
-      }
-
-      if (extraType === "leg-bye") {
+      if (extraType === "leg-bye")
         return runningRuns > 0 ? `Lb+${runningRuns}` : "Lb";
-      }
-
       return String(totalRuns);
     };
 
     if (isLegalBall && ball === 0) {
-      // over finished
       [innings.striker, innings.nonStriker] = [
         innings.nonStriker,
         innings.striker,
@@ -237,9 +204,7 @@ export const addBall = async (req, res) => {
       if (innings.thisOver.length > 6) innings.thisOver.shift();
     }
 
-    /* ===============================
-       INNINGS END CHECK
-    =============================== */
+    /* ================= INNINGS END ================= */
     const match = await Match.findById(matchId);
     if (innings.oversPlayed >= match.overs || innings.wickets >= 10) {
       innings.status = "completed";
@@ -255,10 +220,9 @@ export const addBall = async (req, res) => {
   }
 };
 
-/**
- * UNDO LAST BALL
- * POST /api/scoring/undo
- */
+/* ======================================================
+   UNDO LAST BALL – FULLY SAFE
+====================================================== */
 export const undoLastBall = async (req, res) => {
   try {
     const { inningsId } = req.body;
@@ -272,36 +236,21 @@ export const undoLastBall = async (req, res) => {
     const isLegal = lastBall.delivery.isLegal;
     const wasOverEnd = isLegal && innings.balls === 0;
 
-    /* ===============================
-       ROLLBACK SCORE
-    =============================== */
     innings.score -= lastBall.runs.total;
 
-    /* ===============================
-       ROLLBACK WICKET
-    =============================== */
     if (lastBall.wicket?.type) {
       innings.wickets -= 1;
 
       await PlayerMatchStats.updateOne(
-        {
-          matchId: lastBall.matchId,
-          playerId: lastBall.wicket.playerOut,
-        },
+        { matchId: lastBall.matchId, playerId: lastBall.wicket.playerOut },
         { $set: { "batting.isOut": false } }
       );
 
-      // restore batsman position
-      if (!innings.striker) {
-        innings.striker = lastBall.wicket.playerOut;
-      } else if (!innings.nonStriker) {
+      if (!innings.striker) innings.striker = lastBall.wicket.playerOut;
+      else if (!innings.nonStriker)
         innings.nonStriker = lastBall.wicket.playerOut;
-      }
     }
 
-    /* ===============================
-       ROLLBACK BALL COUNT
-    =============================== */
     if (isLegal) {
       if (innings.balls === 0) {
         innings.oversPlayed -= 1;
@@ -311,44 +260,31 @@ export const undoLastBall = async (req, res) => {
       }
     }
 
-    /* ===============================
-       ROLLBACK STRIKE ROTATION
-    =============================== */
     const rotationRuns = lastBall.runs.bat + lastBall.runs.running;
 
-    if (isLegal && rotationRuns % 2 === 1) {
+    if (rotationRuns % 2 === 1) {
       [innings.striker, innings.nonStriker] = [
         innings.nonStriker,
         innings.striker,
       ];
     }
 
-    /* ===============================
-       ROLLBACK BATSMAN STATS
-    =============================== */
-    if (isLegal) {
+    if (lastBall.runs.bat > 0) {
       await PlayerMatchStats.updateOne(
-        {
-          matchId: lastBall.matchId,
-          playerId: lastBall.striker,
-        },
-        {
-          $inc: {
-            "batting.runs": -lastBall.runs.bat,
-            "batting.ballsFaced": -1,
-          },
-        }
+        { matchId: lastBall.matchId, playerId: lastBall.striker },
+        { $inc: { "batting.runs": -lastBall.runs.bat } }
       );
     }
 
-    /* ===============================
-       ROLLBACK BOWLER STATS
-    =============================== */
+    if (isLegal) {
+      await PlayerMatchStats.updateOne(
+        { matchId: lastBall.matchId, playerId: lastBall.striker },
+        { $inc: { "batting.ballsFaced": -1 } }
+      );
+    }
+
     await PlayerMatchStats.updateOne(
-      {
-        matchId: lastBall.matchId,
-        playerId: lastBall.bowler,
-      },
+      { matchId: lastBall.matchId, playerId: lastBall.bowler },
       {
         $inc: {
           "bowling.ballsBowled": isLegal ? -1 : 0,
@@ -361,24 +297,13 @@ export const undoLastBall = async (req, res) => {
       }
     );
 
-    /* ===============================
-       OVER END UNDO (CRITICAL FIX)
-    =============================== */
     if (wasOverEnd) {
       innings.currentBowler = lastBall.bowler;
       innings.lastOverBowler = null;
     }
 
-    /* ===============================
-       THIS OVER
-    =============================== */
-    if (innings.thisOver.length > 0) {
-      innings.thisOver.pop();
-    }
+    if (innings.thisOver.length > 0) innings.thisOver.pop();
 
-    /* ===============================
-       DELETE BALL
-    =============================== */
     await Ball.findByIdAndDelete(lastBall._id);
 
     await innings.save();
